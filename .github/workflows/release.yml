@@ -1,0 +1,277 @@
+name: Build release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    env:
+      APP_ID: io.github.mihai2mn.robin
+      UPSTREAM_TAG: v1.1.1
+      UPSTREAM_IPK: https://github.com/mihai2mn/robin-webos/releases/download/v1.1.1/io.github.mihai2mn.robin_1.1.1_arm.ipk
+      NDK_URL: https://github.com/openlgtv/buildroot-nc4/releases/download/2026.08-webos/arm-webos-linux-gnueabi_sdk-buildroot-x86_64.tar.gz
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install build packages
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc g++ make cmake ninja-build meson pkg-config \
+            bison flex gperf help2man texinfo libtool libtool-bin autoconf automake \
+            gawk libncurses-dev python3 python3-dev python3-venv unzip wget curl \
+            ca-certificates rsync bc file patch perl cpio git ruby unifdef \
+            xz-utils bzip2 lzip zstd gettext binutils
+
+      - name: Apply app kit patches
+        run: sh third_party/patches/apply-kit-patches.sh
+
+      - name: Install the webOS NDK
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/webos-ndk"
+          curl -fL --retry 3 -o /tmp/ndk.tar.gz "$NDK_URL"
+          tar -xzf /tmp/ndk.tar.gz -C "$HOME/webos-ndk"
+          NDK="$HOME/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot"
+          if [ -f "$NDK/relocate-sdk.sh" ]; then
+            (cd "$NDK" && sh ./relocate-sdk.sh)
+          fi
+          echo "WEBOS_NDK=$NDK" >> "$GITHUB_ENV"
+
+      - name: Download the upstream engine base
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/upstream
+          curl -fL --retry 3 -o /tmp/upstream/upstream.ipk "$UPSTREAM_IPK"
+          cd /tmp/upstream
+          ar x upstream.ipk
+          mkdir -p data
+          tar -xzf data.tar.gz -C data
+          APP="/tmp/upstream/data/usr/palm/applications/$APP_ID"
+          mkdir -p "$GITHUB_WORKSPACE/build/engine-stage-jit/engine"
+          cp -a "$APP/engine/." "$GITHUB_WORKSPACE/build/engine-stage-jit/engine/"
+          echo "UPSTREAM_APP=$APP" >> "$GITHUB_ENV"
+
+      - name: Build the UI package
+        run: |
+          set -euo pipefail
+          VERSION=$(tr -d ' \r\n' < VERSION)
+          TAG="v$VERSION"
+          SOURCE_URL="https://github.com/Bxgneck/robin-webos/tree/$TAG"
+          cmake -S browser -B browser/build/webos-release -G 'Unix Makefiles' \
+            -DCMAKE_TOOLCHAIN_FILE="$WEBOS_NDK/share/buildroot/toolchainfile.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DWNK_SOURCE_URL="$SOURCE_URL" \
+            -DWPEB_APPID="$APP_ID" \
+            -DWPEB_TITLE="Robin" \
+            -DWPEB_ENGINE_STAGE="$GITHUB_WORKSPACE/build/engine-stage-jit/engine"
+          cmake --build browser/build/webos-release -j"$(nproc)"
+          cmake --build browser/build/webos-release --target wnk-ipks
+
+      - name: Build the ad-blocker data
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/build/ubo" sh tools/ubo/build.sh data
+
+      - name: Assemble the final package
+        run: |
+          set -euo pipefail
+          VERSION=$(tr -d ' \r\n' < VERSION)
+          TAG="v$VERSION"
+          STAGE="browser/build/webos-release/ipk/wpebrowser/stage"
+          test -f "$STAGE/engine/wpe-engine"
+          rm -rf "$STAGE/engine/ubo"
+          cp -a build/ubo/data "$STAGE/engine/ubo"
+          rm -rf "$STAGE/engine/ubo/licences"
+          mkdir -p "$STAGE/licenses/ad-blocker"
+          cp -a build/ubo/data/licences/. "$STAGE/licenses/ad-blocker/"
+          cp "$UPSTREAM_APP/ENGINES.txt" "$STAGE/ENGINES.txt"
+          COMMIT=$(git rev-parse HEAD)
+          KIT_SHA=$(git -C third_party/webos-native-app-kit rev-parse HEAD)
+          cat > "$STAGE/licenses/SOURCE.txt" <<EOF
+          Robin $VERSION ($APP_ID)
+          Robin is free software under the GNU General Public License, version 3 or (at your option) any later version
+          (licenses/LICENSE). It is based on Wren 0.3.3 by sostk, https://github.com/sostk/webos-wpe-browser .
+
+          Corresponding source of this package: https://github.com/Bxgneck/robin-webos/tree/$TAG
+            commit $COMMIT
+            webOS native app kit, commit $KIT_SHA (git submodule third_party/webos-native-app-kit,
+              https://github.com/Native-Webos/webos-native-app-kit), with third_party/patches/webos-native-app-kit applied
+            The UI application (wpebrowser) and the ad-blocker data (engine/ubo/) are built from commit $COMMIT.
+            The unchanged engine binaries under engine/ (WebKit 2.54.3, GStreamer, the media player and libraries) are taken
+            unchanged from the upstream Robin 1.1.1 package built from
+              https://github.com/mihai2mn/robin-webos/tree/v1.1.1 (commit 3c816914b628f0b6fe5fdfe85b5c46bcacf29040).
+            WPE WebKit 2.54.3: the release tarball https://wpewebkit.org/releases/wpewebkit-2.54.3.tar.xz plus the patch series
+              buildroot-external/patches/wpewebkit/2.54.3/ of this repository.
+            Libraries and toolchain: Buildroot (commit cdd3776b) with buildroot-external/ and toolchain/ct-ng.defconfig of
+              this repository. The sources of the Buildroot packages are available at the upstream release page and in
+              this repository's source release.
+            Filter lists: the snapshot the build downloaded is attached to the release page of
+              https://github.com/Bxgneck/robin-webos .
+          Licences: licenses/ (UI and kit components), engine/licenses/ (engine libraries),
+          licenses/ad-blocker/ (ad blocker, Rust crates, filter lists).
+
+          LG's firmware libraries (media pipeline, NDL, Luna, EGL/GLES, libcurl) are not part of this package;
+          they are loaded from the TV at runtime.
+          EOF
+          rm -rf dist
+          mkdir -p dist
+          python3 third_party/webos-native-app-kit/tools/mkipk.py \
+            --app-dir "$STAGE" --out-dir dist --arch arm \
+            --maintainer "Bxgneck" --description "Robin" --license GPL-3.0-or-later \
+            --homepage "https://github.com/Bxgneck/robin-webos"
+
+      - name: Make release files
+        run: |
+          set -euo pipefail
+          VERSION=$(tr -d ' \r\n' < VERSION)
+          TAG="v$VERSION"
+          IPK="dist/${APP_ID}_${VERSION}_arm.ipk"
+          test -f "$IPK"
+          SHA=$(sha256sum "$IPK" | awk '{print $1}')
+          SIZE=$(stat -c %s "$IPK")
+          python3 - "$VERSION" "$SHA" "$SIZE" "$TAG" > dist/io.github.mihai2mn.robin.manifest.json <<'PY'
+          import json, sys
+          v, sha, size, tag = sys.argv[1:5]
+          manifest = {
+              "id": "io.github.mihai2mn.robin",
+              "version": v,
+              "type": "native",
+              "title": "Robin",
+              "appDescription": "A web browser for LG webOS TVs, driven with the remote.",
+              "iconUri": "https://raw.githubusercontent.com/Bxgneck/robin-webos/main/docs/screenshots/robin-icon.png",
+              "sourceUrl": "https://github.com/Bxgneck/robin-webos",
+              "rootRequired": False,
+              "ipkUrl": f"https://github.com/Bxgneck/robin-webos/releases/download/{tag}/io.github.mihai2mn.robin_{v}_arm.ipk",
+              "ipkHash": {"sha256": sha},
+              "ipkSize": int(size),
+          }
+          print(json.dumps(manifest, indent=2))
+          PY
+          python3 - "$VERSION" "$SHA" "$SIZE" "$TAG" <<'PY'
+          import json, sys
+          v, sha, size, tag = sys.argv[1:5]
+          manifest = {
+              "id": "io.github.mihai2mn.robin",
+              "version": v,
+              "type": "native",
+              "title": "Robin",
+              "appDescription": "A web browser for LG webOS TVs, driven with the remote.",
+              "iconUri": "https://raw.githubusercontent.com/Bxgneck/robin-webos/main/docs/screenshots/robin-icon.png",
+              "sourceUrl": "https://github.com/Bxgneck/robin-webos",
+              "rootRequired": False,
+              "ipkUrl": f"https://github.com/Bxgneck/robin-webos/releases/download/{tag}/io.github.mihai2mn.robin_{v}_arm.ipk",
+              "ipkHash": {"sha256": sha},
+              "ipkSize": int(size),
+          }
+          doc = {
+              "paging": {"page": 1, "count": 1, "maxPage": 1, "itemsTotal": 1, "prevUrl": None, "nextUrl": None},
+              "packages": [{
+                  "id": "io.github.mihai2mn.robin",
+                  "title": "Robin",
+                  "iconUri": "https://raw.githubusercontent.com/Bxgneck/robin-webos/main/docs/screenshots/robin-icon.png",
+                  "manifestUrl": f"https://github.com/Bxgneck/robin-webos/releases/download/{tag}/io.github.mihai2mn.robin.manifest.json",
+                  "manifest": manifest,
+                  "pool": "main",
+                  "shortDescription": "A web browser for the TV, driven with the remote.",
+              }],
+          }
+          with open("webos-repo/apps.json", "w", encoding="utf-8") as f:
+              json.dump(doc, f, indent=2)
+              f.write("\n")
+          PY
+          (cd dist && echo "./${APP_ID}_${VERSION}_arm.ipk" | xargs md5sum > MD5SUMS)
+          {
+            echo "commit $(git rev-parse HEAD) ($(git log -1 --format=%s))"
+            echo "ids release  version $VERSION"
+            echo "date $(date -u +%FT%TZ)"
+            echo "base: upstream Robin 1.1.1 engine binaries (commit 3c816914b628f0b6fe5fdfe85b5c46bcacf29040); UI and ad-blocker data built from commit $(git rev-parse HEAD)"
+            echo "kit $(git -C third_party/webos-native-app-kit rev-parse HEAD)"
+          } > dist/BUILD-INFO.txt
+          COMMIT=$(git rev-parse HEAD)
+          KIT_SHA=$(git -C third_party/webos-native-app-kit rev-parse HEAD)
+          SRCDIR=$(mktemp -d)
+          git archive --format=tar --prefix="robin-$TAG/" "$COMMIT" | tar -x -C "$SRCDIR"
+          git -C third_party/webos-native-app-kit archive --format=tar \
+            --prefix="robin-$TAG/third_party/webos-native-app-kit/" "$KIT_SHA" | tar -x -C "$SRCDIR"
+          tar -C "$SRCDIR" -czf "dist/robin-$TAG-source.tar.gz" "robin-$TAG"
+          tar -C tools/ubo -cJf "dist/filter-lists-$(date -u +%F).tar.xz" lists ubo/COMMIT
+          cat > /tmp/release-notes.md <<EOF
+          Robin $VERSION for LG webOS TVs, based on Wren 0.3.3.
+
+          ## Changes
+
+          - **A video start or seek waits for a keyframe.** After a load, reload or seek, the player now holds back pictures
+            that are not keyframes until one arrives. This stops a black picture after skipping into the middle of a video group.
+            The same wait applies after the TV's media player recovers from an error.
+          - **A player's ad loader is blocked.** A filter now blocks an ad script that embedded players load through proxy hosts.
+            It opens hidden full-screen ad frames and loads more ad hosts.
+          - **Portrait videos keep their shape.** A video on LG's video plane is fitted inside the player box with black bars.
+          - **The toolbar hides in fullscreen in windows opened by a page.**
+
+          ## Build note
+
+          The UI application and ad-blocker data are built from commit $COMMIT. The unchanged engine binaries under engine/
+          (WPE WebKit 2.54.3, GStreamer, the media player and libraries) are taken unchanged from the upstream Robin 1.1.1 package
+          (commit 3c816914b628f0b6fe5fdfe85b5c46bcacf29040). This release has not been tested on a TV.
+
+          ## Install from the Homebrew Channel
+
+          Add this repository in the Homebrew Channel under Settings, Add repository:
+
+          https://raw.githubusercontent.com/Bxgneck/robin-webos/main/webos-repo/apps.json
+
+          ## Attached files
+
+          - io.github.mihai2mn.robin_${VERSION}_arm.ipk: the app package
+          - io.github.mihai2mn.robin.manifest.json: Homebrew Channel manifest
+          - MD5SUMS and BUILD-INFO.txt
+          - robin-$TAG-source.tar.gz: corresponding source, including the app kit
+          - filter-lists-*.tar.xz: filter list snapshot used for this build
+          EOF
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION=$(tr -d ' \r\n' < VERSION)
+          TAG="v$VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/*.ipk dist/io.github.mihai2mn.robin.manifest.json \
+              dist/MD5SUMS dist/BUILD-INFO.txt dist/*source.tar.gz dist/filter-lists-*.tar.xz --clobber
+          else
+            gh release create "$TAG" \
+              dist/*.ipk dist/io.github.mihai2mn.robin.manifest.json \
+              dist/MD5SUMS dist/BUILD-INFO.txt dist/*source.tar.gz dist/filter-lists-*.tar.xz \
+              --target "$GITHUB_SHA" --title "Robin $VERSION" --notes-file /tmp/release-notes.md
+          fi
+
+      - name: Commit the Homebrew repository file
+        run: |
+          set -euo pipefail
+          VERSION=$(tr -d ' \r\n' < VERSION)
+          git add webos-repo/apps.json
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Homebrew Channel repository: Robin $VERSION"
+            git push origin HEAD:main
+          fi

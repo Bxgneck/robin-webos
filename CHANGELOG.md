@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.2
 
 - **Portrait videos keep their shape.** A video on LG's video plane was stretched over its whole player box, so a portrait
   clip in a wide player (a file host's, in the page and in fullscreen) was squished. It is now fitted inside the box with
@@ -8,6 +8,11 @@
 - **The toolbar hides in fullscreen in windows opened by a page.** A page in a window another page opened (window.open)
   reports through its opener's channel, so its fullscreen was credited to the opener's tab and the toolbar stayed over the
   video. It now goes to the tab on screen when that tab was opened from the one named (fullscreen, scrolling, the edge).
+- **A video start or seek waits for a keyframe.** After a load, reload or seek, the player now holds back pictures
+  that are not keyframes until one arrives. This stops a black picture after skipping into the middle of a video group.
+  The same wait applies after the TV's media player recovers from an error.
+- **A player's ad loader is blocked.** A filter now blocks an ad script that embedded players load through proxy hosts.
+  It opens hidden full-screen ad frames and loads more ad hosts.
 
 ## 1.1.1
 
