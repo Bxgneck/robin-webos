@@ -31,6 +31,10 @@ int main() {
         check(!r(C::H264, cat(slice264(1), sei_recovery())), "restart: SEI behind the slice does not count");
         check(r(C::Hevc, hevc(21)) && r(C::Hevc, hevc(19)) && !r(C::Hevc, hevc(1)), "restart: hevc IRAP yes, trailing no");
         check(r(C::Other, h264(1)) && r(C::H264, {1, 2, 3}), "restart: other codec / unreadable unit counts");
+        const std::vector<uint8_t> ps = {0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xce};
+        check(!r(C::H264, ps), "restart: parameter sets alone are not");
+        check(StartFilter::first_vcl_type(C::H264, ps.data(), ps.size()) < 0, "vcl: parameter sets only have no picture");
+        check(StartFilter::first_vcl_type(C::H264, h264(5).data(), h264(5).size()) == 5, "vcl: IDR slice type 5");
     }
     {   // H.264 IDR start with B pictures: nothing dropped, even a unit with a lower pts
         StartFilter f; f.arm();

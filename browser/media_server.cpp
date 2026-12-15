@@ -356,11 +356,14 @@ void MediaServer::accept_loop() {
     }
 }
 
+static StartFilter::Codec start_filter_codec(uint32_t codec) {
+    return codec == WPEB_MEDIA_H264 ? StartFilter::Codec::H264 : codec == WPEB_MEDIA_HEVC ? StartFilter::Codec::Hevc : StartFilter::Codec::Other;
+}
+
 // Can the decoder be (re)started at this access unit? (Annex-B; see StartFilter::restart_point: H.264 IDR or a non-IDR picture behind a
 // recovery-point SEI, HEVC IRAP; a unit the scan cannot read counts, so a feed is never held back for ever.)
 static bool is_keyframe(uint32_t codec, const std::vector<uint8_t> &d) {
-    return StartFilter::restart_point(codec == WPEB_MEDIA_H264 ? StartFilter::Codec::H264 : codec == WPEB_MEDIA_HEVC ? StartFilter::Codec::Hevc : StartFilter::Codec::Other,
-                                      d.data(), d.size());
+    return StartFilter::restart_point(start_filter_codec(codec), d.data(), d.size());
 }
 
 void MediaServer::serve(int fd, uint64_t id) {
@@ -408,6 +411,8 @@ void MediaServer::serve(int fd, uint64_t id) {
         uint64_t eos_generation = 0;
         StartFilter start_filter;  // leading pictures at the start of a feed (start_filter.hpp)
         uint64_t seen_arm = 0, armed_gen = 0;
+        bool feed_key = false;     // waiting for a real keyframe at the start of a feed (after a load or seek)
+        Clock::time_point feed_key_at{};
         std::unique_lock<std::mutex> ql(qm);
         for (;;) {
             qcv.wait(ql, [&] { return stop || (ready && (!queues[0].empty() || !queues[1].empty())); });
@@ -443,12 +448,35 @@ void MediaServer::serve(int fd, uint64_t id) {
             }
             if (pick == 0 && !u.eos) {
                 // A load, a reload or a seek starts a feed: if it starts on a keyframe with leading pictures, they are left out.
-                if (arm_seq != seen_arm) { seen_arm = arm_seq; armed_gen = arm_gen; start_filter.arm(); }
+                if (arm_seq != seen_arm) {
+                    seen_arm = arm_seq; armed_gen = arm_gen; start_filter.arm();
+                    feed_key = true;
+                    feed_key_at = now;
+                }
+                const uint32_t kc = key_codec.load();
+                // After a flush (a seek, or a page resuming at a position) LG's decoder has no reference frame. A source buffer
+                // can start the new position inside a GOP, and GStreamer's DELTA_UNIT flag is not a reliable answer there, so
+                // the unit's own NAL units decide: a picture that is not a restart point is held back until one is. Parameter
+                // sets and other non-VCL units pass while waiting (the decoder needs them for the keyframe). After kKeyWait
+                // the feed goes on as it is, for a stream that has no IDR/IRAP keyframes (gradual refresh) or none arrives.
+                if (feed_key) {
+                    const StartFilter::Codec sc = start_filter_codec(kc);
+                    if (is_keyframe(kc, u.packet.data)) {
+                        feed_key = false;
+                    } else if (StartFilter::first_vcl_type(sc, u.packet.data.data(), u.packet.data.size()) < 0) {
+                        // No picture in this unit (SPS/PPS/SEI or unreadable): feed it and keep waiting.
+                    } else if (now - feed_key_at > kKeyWait) {
+                        WNK_LOGW(kCat, "stream %llu: no keyframe at the start of the feed within %d s: feeding from here",
+                                 static_cast<unsigned long long>(id), static_cast<int>(kKeyWait.count()));
+                        feed_key = false;
+                    } else {
+                        queues[pick].pop_front();
+                        continue;
+                    }
+                }
                 if (u.start_seq != seen_arm && u.generation >= armed_gen) {
                     u.start_seq = seen_arm;
-                    const uint32_t kc = key_codec.load();
-                    if (start_filter.drop(kc == WPEB_MEDIA_HEVC ? StartFilter::Codec::Hevc : kc == WPEB_MEDIA_H264 ? StartFilter::Codec::H264 : StartFilter::Codec::Other,
-                                          u.packet.data.data(), u.packet.data.size(), u.packet.pts_us)) {
+                    if (start_filter.drop(start_filter_codec(kc), u.packet.data.data(), u.packet.data.size(), u.packet.pts_us)) {
                         WNK_LOGI(kCat, "stream %llu: leading picture left out (pts %.3f s, %d so far since the start of the feed)",
                                  static_cast<unsigned long long>(id), u.packet.pts_us / 1e6, start_filter.dropped());
                         queues[pick].pop_front();

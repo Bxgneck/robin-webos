@@ -7,3 +7,6 @@ reddit.com##+js(wren-gif-videos)
 ! drawn behind the page (hardware hole punch), so any opaque layer above it hides it.
 ##.vjs-has-started .vjs-poster
 ##.vjs-has-started .vjs-black-poster
+! An ad loader embedded players fetch through a changing set of proxy hosts; the real ad host is in the proxy's query
+! string. It is a 174 KB obfuscated script that opens hidden full-screen ad frames and loads more ad hosts.
+/chiripaethenes\.com/

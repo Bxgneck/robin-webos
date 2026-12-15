@@ -184,6 +184,7 @@ struct Client {
     }
     void audio_none() { send(WPEB_MEDIA_AUDIO_NONE, 0); }
     void unit(uint64_t seq) { const auto d = fake::unit_payload(seq); send(WPEB_MEDIA_VIDEO, static_cast<int64_t>(seq) * 33333, d.data(), static_cast<uint32_t>(d.size())); }
+    void raw_unit(int64_t pts, const std::vector<uint8_t> &d) { send(WPEB_MEDIA_VIDEO, pts, d.data(), static_cast<uint32_t>(d.size())); }
     void flush() { send(WPEB_MEDIA_FLUSH, 0); }
     void pause(bool p) { const uint32_t v = p; send(WPEB_MEDIA_PAUSE, 0, &v, sizeof v); }
     void area(int x, int y, int w, int h) { const WpebMediaArea a{x, y, w, h}; send(WPEB_MEDIA_AREA, 0, &a, sizeof a); }
@@ -215,6 +216,11 @@ static int count(const std::string &what, const std::string &detail = "") {
 static int lg_loads_ok() {
     int c = 0;
     for (const auto &e : fake::state().snapshot()) c += e.what == "lg.load" && e.detail.rfind("failed:", 0) != 0;
+    return c;
+}
+static int raw_feeds() {
+    int c = 0;
+    for (const auto &e : fake::state().snapshot()) c += e.what == "lg.feed" && !e.intact;
     return c;
 }
 static std::string list(const std::vector<int64_t> &v) {
@@ -494,6 +500,32 @@ static void test_area_of_other_stream() {  // finding 11
     check(s.ms.hole().x == 500, "f11: a stream that takes the decoder gets the hole of its last area (hole x " + std::to_string(static_cast<int>(s.ms.hole().x)) + ", width " + std::to_string(static_cast<int>(s.ms.hole().width)) + ")");
 }
 
+static void test_feed_starts_on_keyframe() {  // a resume/seek starting inside a GOP
+    Server s("startkey");
+    Client a(s.path);
+    a.load("wA");
+    a.audio_none();
+    wait_until([] { return lg_loads_ok() >= 1; }, 2000ms);
+    const std::vector<uint8_t> ps = {0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1f, 0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80};
+    const std::vector<uint8_t> p = {0, 0, 0, 1, 0x41, 0x9a, 0x22};
+    const std::vector<uint8_t> idr = {0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00};
+    a.raw_unit(0, ps);
+    a.raw_unit(33333, p);       // no reference frame yet: held back
+    a.raw_unit(66666, idr);     // the first picture the decoder gets
+    a.raw_unit(100000, p);      // after the keyframe: fed
+    wait_until([] { return raw_feeds() >= 3; }, 2000ms);
+    std::this_thread::sleep_for(100ms);
+    check(raw_feeds() == 3, "keyframe: parameter sets and IDR fed, leading P held back (" + std::to_string(raw_feeds()) + ")");
+    a.flush();                  // a seek: the next feed must start on a keyframe again
+    std::this_thread::sleep_for(100ms);
+    a.raw_unit(200000, p);
+    std::this_thread::sleep_for(150ms);
+    check(raw_feeds() == 3, "keyframe: after a seek a leading P is held back");
+    a.raw_unit(233333, idr);
+    wait_until([] { return raw_feeds() >= 4; }, 2000ms);
+    check(raw_feeds() == 4, "keyframe: after a seek the IDR is fed");
+}
+
 int main(int argc, char **argv) {
     const std::string only = argc > 1 ? argv[1] : "";
     const std::pair<const char *, void (*)()> tests[] = {
@@ -503,7 +535,7 @@ int main(int argc, char **argv) {
         {"replayall", test_retry_replays_everything_in_order}, {"pauseretry", test_pause_across_retry},
         {"pauseheld", test_pause_during_held_load}, {"arearelease", test_area_after_release},
         {"areaother", test_area_of_other_stream},   {"lateerror", test_late_error_of_unloaded_pipeline},
-        {"lateframes", test_late_frames_of_unloaded_pipeline},
+        {"lateframes", test_late_frames_of_unloaded_pipeline}, {"startkey", test_feed_starts_on_keyframe},
     };
     for (const auto &[name, fn] : tests)
         if (only.empty() || only == name) fn();
