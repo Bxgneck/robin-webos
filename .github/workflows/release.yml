@@ -83,15 +83,15 @@ jobs:
             -DWNK_SOURCE_URL="$SOURCE_URL" \
             -DWPEB_APPID="$APP_ID" \
             -DWPEB_TITLE="Robin" \
-            -DWPEB_ENGINE_STAGE="$GITHUB_WORKSPACE/build/engine-stage-jit/engine" > /tmp/ui-configure.log 2>&1 || { echo "UI configure failed"; tail -80 /tmp/ui-configure.log; exit 1; }
-          cmake --build browser/build/webos-release -j"$(nproc)" > /tmp/ui-build.log 2>&1 || { echo "UI build failed"; tail -80 /tmp/ui-build.log; exit 1; }
-          cmake --build browser/build/webos-release --target wnk-ipks > /tmp/ui-package.log 2>&1 || { echo "UI package failed"; tail -80 /tmp/ui-package.log; exit 1; }
+            -DWPEB_ENGINE_STAGE="$GITHUB_WORKSPACE/build/engine-stage-jit/engine" > /tmp/ui-configure.log 2>&1 || { echo "UI configure failed"; grep -n -i -E 'error|fatal' /tmp/ui-configure.log | tail -15; tail -15 /tmp/ui-configure.log; exit 1; }
+          cmake --build browser/build/webos-release -j"$(nproc)" > /tmp/ui-build.log 2>&1 || { echo "UI build failed"; grep -n -i -E 'error|fatal|undefined reference|No space left|Killed' /tmp/ui-build.log | tail -20; exit 1; }
+          cmake --build browser/build/webos-release --target wnk-ipks > /tmp/ui-package.log 2>&1 || { echo "UI package failed"; grep -n -i -E 'error|fatal|fail|missing|not found' /tmp/ui-package.log | tail -20; exit 1; }
           tail -3 /tmp/ui-package.log
 
       - name: Build the ad-blocker data
         run: |
           set -euo pipefail
-          OUT="$GITHUB_WORKSPACE/build/ubo" sh tools/ubo/build.sh data > /tmp/ubo.log 2>&1 || { echo "uBO build failed"; tail -80 /tmp/ubo.log; exit 1; }
+          OUT="$GITHUB_WORKSPACE/build/ubo" sh tools/ubo/build.sh data > /tmp/ubo.log 2>&1 || { echo "uBO build failed"; grep -n -i -E 'error|fatal|failed' /tmp/ubo.log | tail -20; tail -10 /tmp/ubo.log; exit 1; }
           tail -5 /tmp/ubo.log
 
       - name: Assemble the final package
