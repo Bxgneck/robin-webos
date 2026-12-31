@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0
+
+- **Smarter background tab memory management.** Background tabs now release paused non-MSE videos immediately when you
+  switch away, and the memory guard sheds the oldest inactive background tab earlier (at 60% of the web process limit,
+  or after 15 minutes idle when memory is above 250 MB) so heavy feeds stop forcing all tabs to reset at once.
+- **Off-screen feed videos unload automatically.** Paused non-MSE videos in feeds (including larger player cards with
+  controls) are unloaded once scrolled far off screen and restored automatically when you scroll back, keeping long
+  feeds lighter.
+- **Free memory button in Settings.** Settings → Privacy and security → **Free memory** unloads all inactive background
+  tabs on demand and reports how many were freed.
+- **Check for updates in Settings.** Settings → About Robin → **Check for updates** opens the GitHub releases page
+  directly in Robin.
+
 ## 1.1.2
 
 - **Portrait videos keep their shape.** A video on LG's video plane was stretched over its whole player box, so a portrait
@@ -8,11 +21,6 @@
 - **The toolbar hides in fullscreen in windows opened by a page.** A page in a window another page opened (window.open)
   reports through its opener's channel, so its fullscreen was credited to the opener's tab and the toolbar stayed over the
   video. It now goes to the tab on screen when that tab was opened from the one named (fullscreen, scrolling, the edge).
-- **A video start or seek waits for a keyframe.** After a load, reload or seek, the player now holds back pictures
-  that are not keyframes until one arrives. This stops a black picture after skipping into the middle of a video group.
-  The same wait applies after the TV's media player recovers from an error.
-- **A player's ad loader is blocked.** A filter now blocks an ad script that embedded players load through proxy hosts.
-  It opens hidden full-screen ad frames and loads more ad hosts.
 
 ## 1.1.1
 
